@@ -23,6 +23,16 @@ QueueHandle_t radarResultQueue;
 #define RADAR_TASK_PRIORITY 2
 #define RADAR_TASK_STACK 4 * 1024
 
+bool isValidResponse(String res) {
+    res.trim();
+    if (res.length() == 0) return false;
+
+    // Most SDI-12 valid responses start with sensor address (e.g., '0')
+    if (res.charAt(0) == SENSOR_ADDR) return true;
+
+    return false;
+}
+
 // ================= LOW LEVEL =================
 String readSDI12(uint32_t timeout = 2000) {
   String res = "";
@@ -52,7 +62,7 @@ void sendCmd(String cmd, String title) {
 }
 
 // ================= FACTORY RESET =================
-void factoryReset() {
+bool factoryReset() {
   sendCmd(String(SENSOR_ADDR) + "XFDS!", "Factory Reset");
 
   String res = readSDI12(3000);
@@ -63,60 +73,100 @@ void factoryReset() {
   Serial.println("👉 Units reset to FEET");
   Serial.println("👉 Samples reset to default");
 
-  delay(3000); // allow reboot
+  return isValidResponse(res);
 }
 
-// ================= BASIC =================
-void scanSensor() {
+// ================= Sensor Info =================
+String scanSensor() {
   sendCmd("?!", "Scan Bus");
   String res = readSDI12();
   Serial.println("<<< " + res);
+  return res;
 }
 
-void sensorInfo() {
+String getSensorInfo() {
   sendCmd(String(SENSOR_ADDR) + "I!", "Sensor Info");
   String res = readSDI12(2000);
-  Serial.println("<<< " + res);
+  Serial.println("Sensor Info: " + res);
+  return res;
 }
 
-// ================= POWER MODE =================
-void setPowerHigh() {
+// ================= POWER MODE Configuration =================
+bool setPowerHigh() {
   sendCmd(String(SENSOR_ADDR) + "XPMH!", "Set HIGH Power Mode");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return isValidResponse(res);
 }
 
-void setPowerLow() {
+bool setPowerLow() {
   sendCmd(String(SENSOR_ADDR) + "XPML!", "Set LOW Power Mode");
-  Serial.println("<<< " + readSDI12());
-
-  Serial.println("⚠️ LOW MODE: 65 sec warm-up required before measurement!");
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return isValidResponse(res);
 }
 
-// ================= CONFIG =================
-void setUnitMeters() {
+String getPowerMode() {
+  sendCmd(String(SENSOR_ADDR) + "XPM!", "Get Power Mode");
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return res;
+}
+
+// ================= Unit Configuration =================
+bool setUnitMeters() {
   sendCmd(String(SENSOR_ADDR) + "XSUM!", "Set Unit: Meters");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return isValidResponse(res);
 }
 
-void setUnitFeets() {
+bool setUnitFeets() {
   sendCmd(String(SENSOR_ADDR) + "XSUFT!", "Set Unit: Meters");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return isValidResponse(res);
 }
 
-void setSamples(int n) {
+String getUnit() {
+  sendCmd(String(SENSOR_ADDR) + "XSU!", "Get Unit");
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return res;
+}
+
+// ================= Sample Configuration =================
+bool setSamples(int n) {
   sendCmd(String(SENSOR_ADDR) + "XNSM3+" + String(n) + "!", "Set Samples");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+
+  // Simple success check (depends on sensor response)
+  return isValidResponse(res);
 }
 
-void getSamples() {
+String getSamples() {
   sendCmd(String(SENSOR_ADDR) + "XNSM3!", "Get Samples");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return res;
 }
 
-void setStageHeight(float h) {
+// ================= Stage Height Configuration =================
+bool setStageHeight(float h) {
   sendCmd(String(SENSOR_ADDR) + "XHAZ" + String(h, 2) + "!", "Set Stage");
-  Serial.println("<<< " + readSDI12());
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return isValidResponse(res);
 }
+
+String getStageHeight() {
+  sendCmd(String(SENSOR_ADDR) + "XHAZ!", "Get Stage");
+  String res = readSDI12();
+  Serial.println("<<< " + res);
+  return res;
+}
+
 
 // ================= MEASUREMENT =================
 bool detectRadar() {
@@ -242,6 +292,12 @@ void radarTask(void *parameter) {
             result.success = ok;
             result.rawData = data;   // 🔥 ALWAYS SET EXPLICITLY
 
+            // Serial.println("==================================");
+            // Serial.println("📡 Measurement done");
+            // Serial.println("📊 Radar Result: " + data);
+            // Serial.println("==================================");
+            // Serial.println();
+
             if (!ok) {
                 Serial.println("❌ Radar failed: " + data);
             } else {
@@ -263,7 +319,7 @@ void radar_setup() {
   sdi12.begin();
   sdi12.clearBuffer();
 
-  sensorInfo();
+  getSensorInfo();
   setPowerLow();
   setSamples(60);
 

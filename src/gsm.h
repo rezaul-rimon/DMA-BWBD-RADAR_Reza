@@ -280,7 +280,7 @@ bool connectToMQTT() {
 
     if (connected) {
         SerialMon.println("NetworkTask: MQTT connected");
-        String fullSubTopic = MQTT_AC_SUB + DEVICE_ID;
+        String fullSubTopic = MQTT_RADAR_SUB + DEVICE_ID;
         mqtt.subscribe(fullSubTopic.c_str());
         SerialMon.printf("NetworkTask: Subscribed to: %s\n", fullSubTopic.c_str());
     } else {

@@ -7,6 +7,7 @@
 Preferences preferences;
 
 void publishData(const String &rawData, const String &timestamp);
+void sendRadarAck(String type, String value);
 
 // ==================== FreeRTOS Configuration ====================
 
@@ -82,7 +83,6 @@ void setup() {
     pinMode(SOLAR_VOLTAGE_PIN, INPUT);
 
     mqttPublishQueue = xQueueCreate(MQTT_PUB_QUEUE_SIZE, sizeof(MQTTMessage));
-    radarDataQueue = xQueueCreate(RADAR_DATA_QUEUE_SIZE, sizeof(RadarData));
 
     // Set initial LED state
     sendLedCommand(LED_OFFLINE);
@@ -145,7 +145,8 @@ void mainTask(void* parameter) {
                 timeValid = true;
                 lastValidTime = millis();
 
-                Serial.printf("Time: %02d:%02d:%02d\n",
+                Serial.printf("Date: %02d/%02d/%02d Time: %02d:%02d:%02d\n",
+                              now.day, now.month, now.year,
                               now.hour, now.minute, now.second);
 
                 if (!millisSynced) {
@@ -176,11 +177,18 @@ void mainTask(void* parameter) {
             if (radarResult.success) {
                 radarRaw = radarResult.rawData;
                 radarState = RADAR_READY;
-
-                Serial.println("📥 Radar data READY");
+                Serial.println("===================================");
+                Serial.println("📊 Radar Result: " + radarRaw);
+                Serial.println("Radar State: " + String(radarState));
+                Serial.println("✅ Radar success");
+                Serial.println("===================================");
+                Serial.println();
             } else {
+                radarRaw = radarResult.rawData;
                 radarState = RADAR_IDLE;
                 Serial.println("❌ Radar failed");
+                Serial.println("===================================");
+                Serial.println();
             }
         }
 
@@ -338,6 +346,19 @@ void mainTask(void* parameter) {
 }
 //================================================================
 
+void sendRadarAck(String type, String value) {
+    MQTTMessage msg;
+    snprintf(msg.topic, sizeof(msg.topic), "%s", MQTT_RADAR_ACK);
+
+    String payload = String(DEVICE_ID) + "," + type + ":" + value;
+
+    snprintf(msg.payload, sizeof(msg.payload), "%s", payload.c_str());
+
+    if (xQueueSend(mqttPublishQueue, &msg, pdMS_TO_TICKS(100)) == pdTRUE) {
+        SerialMon.println("MQTT ACK Sent: " + payload);
+    }
+}
+
 // ==================== MQTT Callback ====================
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
     sendLedCommand(LED_MQTT_RECEIVE);
@@ -358,16 +379,18 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     message.replace(" ", ""); // Removes all internal spaces
     Serial.println("📥 Message: " + message);
 
-    if(message == "ping") {
+    //=============GENERAL COMMANDS================
+    //============================================//
+
+    // -------- HEARTBEAT / PING --------
+    if(message == "ping" || message == "hb") {
         Serial.println("MQTT Command: Ping received");
-        MQTTMessage response;
-        snprintf(response.topic, sizeof(response.topic), "%s", MQTT_AC_ACK);
-        snprintf(response.payload, sizeof(response.payload), "%s,%s,%d", DEVICE_ID.c_str(),"gsm_connected", modem.getSignalQuality());
+        publishHeartbeat();
         sendLedCommand(LED_PING_ACK);
-        xQueueSend(mqttPublishQueue, &response, pdMS_TO_TICKS(100));
         return;
     }
 
+    // -------- ARM/DISARM --------
     if(message == "arm:1") {
         Serial.println("MQTT Command: Arm device");
         deviceArmed = true;
@@ -376,6 +399,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         preferences.putBool("armed", true);
         SerialMon.println("Device Armed?: " + String(deviceArmed ? "Yes" : "No"));
         preferences.end();
+
+        publishHeartbeat();
 
         return;
     }
@@ -389,45 +414,190 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         SerialMon.println("Device Armed?: " + String(deviceArmed ? "Yes" : "No"));
         preferences.end();
 
+        publishHeartbeat();
         return;
     }
 
-    //=============RADAR COMMANDS================
-    if(message == "radar:measure") {
-        String radarRaw;
-        String timestamp = "test_timestamp";
-        if (!measureM3(radarRaw)) {
-        Serial.println("❌ Measurement Failed");
-        }
-        Serial.println("==================================");
-        // publishData(radarRaw, timestamp);
-        return;
-    }
+    //===============RADAR COMMANDS=================
+    //=============================================//
 
+    // ---------- SCAN ----------
     if(message == "radar:scan") {
-        scanSensor();
-        Serial.println("==================================");
+        sendRadarAck("RADAR_SCAN", scanSensor());
     }
 
+    // ---------- SENSOR INFO ----------
     if(message == "radar:info") {
-        sensorInfo();
-        Serial.println("==================================");
+        sendRadarAck("RADAR_INFO", getSensorInfo());
     }
 
-    if(message == "radar:setunitmeters") {
-        setUnitMeters();
-        Serial.println("==================================");
-    }
-
-    if(message == "radar:setstageheight") {
-        setStageHeight(1.5);
-        Serial.println("==================================");
-    }
-
+    // ---------- FACTORY RESET ----------
     if(message == "radar:factoryreset") {
-        Serial.println("MQTT Command: Factory Reset");
-        setUnitMeters();
+        bool success = factoryReset();
+
+        if(success) {
+            sendRadarAck("RADAR_FACTORY_RESET", "SUCCESS");
+        } else {
+            sendRadarAck("RADAR_FACTORY_RESET", "FAILED");
+        }
     }
+
+    // ---------- UNIT SET ----------
+    if(message == "radar:setunit:meters") {
+
+        bool success = setUnitMeters();
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_UNIT", getUnit());
+        } else {
+            sendRadarAck("RADAR_UNIT", "FAILED");
+        }
+    }
+
+    if(message == "radar:setunit:feet") {
+
+        bool success = setUnitFeets();
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_UNIT", getUnit());
+        } else {
+            sendRadarAck("RADAR_UNIT", "FAILED");
+        }
+    }
+
+    // ---------- UNIT GET ----------
+    if(message == "radar:getunit") {
+        sendRadarAck("RADAR_UNIT", getUnit());
+    }
+
+    // ---------- POWER SET ----------
+    if(message == "radar:setpower:high") {
+
+        bool success = setPowerHigh();
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_POWER_MODE", getPowerMode());
+        } else {
+            sendRadarAck("RADAR_POWER_MODE", "FAILED");
+        }
+    }
+
+    if(message == "radar:setpower:low") {
+
+        bool success = setPowerLow();
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_POWER_MODE", getPowerMode());
+        } else {
+            sendRadarAck("RADAR_POWER_MODE", "FAILED");
+        }
+    }
+
+    // ---------- POWER GET ----------
+    if(message == "radar:getpowermode") {
+        sendRadarAck("RADAR_POWER_MODE", getPowerMode());
+    }
+
+    // ---------- SET SAMPLES ----------
+    if (message.startsWith("radar:setsamples:")) {
+
+        int samples = message.substring(String("radar:setsamples:").length()).toInt();
+
+        if (samples <= 2 || samples > 720) {
+            sendRadarAck("RADAR_SET_SAMPLES", "INVALID");
+            return;
+        }
+
+        bool success = setSamples(samples);
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_SET_SAMPLES", getSamples());
+        } else {
+            sendRadarAck("RADAR_SET_SAMPLES", "FAILED");
+        }
+    }
+
+    // ---------- GET SAMPLES ----------
+    if(message == "radar:getsamples") {
+        sendRadarAck("RADAR_SAMPLES", getSamples());
+    }
+
+    // ---------- SET STAGE HEIGHT ----------
+    if (message.startsWith("radar:setstage:")) {
+
+        float height = message.substring(String("radar:setstage:").length()).toFloat();
+
+        if (height <= 0) {
+            sendRadarAck("RADAR_STAGE", "INVALID");
+            return;
+        }
+
+        bool success = setStageHeight(height);
+
+        if(success) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_STAGE", getStageHeight());
+        } else {
+            sendRadarAck("RADAR_STAGE", "FAILED");
+        }
+    }
+
+    // ---------- GET STAGE HEIGHT ----------
+    if(message == "radar:getstage") {
+        sendRadarAck("RADAR_STAGE", getStageHeight());
+    }
+    
+    // ---------- DMA CONFIG ----------
+    if(message == "radar:dmaconfig") {
+
+        Serial.println("==================================");
+        Serial.println("Applying DMA Config...");
+
+        // ---------- 1. POWER LOW ----------
+        bool powerOk = setPowerLow();
+        if(powerOk) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_POWER_MODE", getPowerMode());
+        } else {
+            sendRadarAck("RADAR_POWER_MODE", "FAILED");
+        }
+
+        // ---------- 2. UNIT METERS ----------
+        bool unitOk = setUnitMeters();
+        if(unitOk) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_UNIT", getUnit());
+        } else {
+            sendRadarAck("RADAR_UNIT", "FAILED");
+        }
+
+        // ---------- 3. SAMPLES = 60 ----------
+        bool sampleOk = setSamples(60);
+        if(sampleOk) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_SET_SAMPLES", getSamples());
+        } else {
+            sendRadarAck("RADAR_SET_SAMPLES", "FAILED");
+        }
+
+        // ---------- 4. STAGE = 25.00 ----------
+        bool stageOk = setStageHeight(25.00);
+        if(stageOk) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+            sendRadarAck("RADAR_STAGE", getStageHeight());
+        } else {
+            sendRadarAck("RADAR_STAGE", "FAILED");
+        }
+
+        Serial.println("DMA Config Done!");
+    }
+
+
     //=============END RADAR COMMANDS================
 
     else if(message.startsWith("ota")) {
@@ -454,24 +624,30 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 //==================================================================
 
-// HB = 1191032506160004,W:0,G:1,C:1,SD:0
+// HB = 1191032506160004,FWV:V1.201,HWV:3.0,ARMED:1,DATA_TYPE:gsm,AC_LINE:0,SD_CARD:1,HEALTH:123456,UP_TIME:789Min,RSSI:-20
 void publishHeartbeat() {
     MQTTMessage hbMsg;
-    snprintf(hbMsg.topic, sizeof(hbMsg.topic), "%s", MQTT_EM_HB);
+    snprintf(hbMsg.topic, sizeof(hbMsg.topic), "%s", MQTT_RADAR_HB);
     uint8_t rssi = modem.getSignalQuality();
     int health = ESP.getFreeHeap();
     int uptime_m = millis() / 60000;
 
-    //String payload = DEVICE_ID + "," + FW_VERSION + "," + HW_VERSION + "," + 1100 + "," + health  + "," + uptime_m + "," + rssi ;
     bool acLine = digitalRead(ACLINE_PIN) == HIGH ? true : false;
     bool wifiActive = false;
     bool gsmActive = true;
     bool use_sd_card = false;
 
-    String payload = String(DEVICE_ID) + ",W:" + (wifiActive ? "1" : "0") + 
-                        ",G:" + (gsmActive ? "1" : "0") + 
-                        ",C:" + (acLine ? "1" : "0") + 
-                        ",SD:" + (use_sd_card ? "1" : "0");
+    String payload = String(DEVICE_ID) +  + 
+                        ",FWV:" + FW_VERSION +
+                        ",HWV:" + HW_VERSION +
+                        ",ARMED:" + (deviceArmed ? "1" : "0") +
+                        ",DATA_TYPE:" + (gsmActive ? "gsm" : "ERROR") + 
+                        ",AC_LINE:" + (acLine ? "1" : "0") + 
+                        ",SD_CARD:" + (use_sd_card ? "1" : "0") +
+                        ",HEALTH:" + String(health) +
+                        ",UP_TIME:" + String(uptime_m) + "Min" +
+                        ",RSSI:" + String(rssi);
+
     Serial.println(payload);
     snprintf(hbMsg.payload, sizeof(hbMsg.payload), "%s", payload.c_str());
     
@@ -491,7 +667,7 @@ void publishData(const String &rawData, const String &timestamp) {
         safeData = "ERROR_RADAR_READING";
     }
 
-    snprintf(dataMsg.topic, sizeof(dataMsg.topic), "%s", MQTT_EM_PUB);
+    snprintf(dataMsg.topic, sizeof(dataMsg.topic), "%s", MQTT_RADAR_PUB);
 
     String payload = String(DEVICE_ID) + "," + safeData;
 
@@ -516,48 +692,6 @@ void publishData(const String &rawData, const String &timestamp) {
     xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100));
 }
 
-/*
-void publishData(const String &rawData, const String &timestamp) {
-
-    MQTTMessage dataMsg;
-
-    snprintf(dataMsg.topic, sizeof(dataMsg.topic), "%s", MQTT_EM_PUB);
-
-    String payload = String(DEVICE_ID) + "," + rawData;
-
-    //calculate battery and solar voltage
-    int battSum = 0;
-    int solarSum = 0;
-
-    for(int i = 0; i < 10; i++) {
-        battSum += analogRead(BATT_VOLTAGE_PIN);
-        solarSum += analogRead(SOLAR_VOLTAGE_PIN);
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-
-    float battVoltage = (battSum / 10.0 / 4095.0) * 3.3 * 5.65;
-    float solarVoltage = (solarSum / 10.0 / 4095.0) * 3.3 * 5.60;
-
-    SerialMon.println("Battery Voltage: " + String(battVoltage, 2) + "V | Solar Voltage: " + String(solarVoltage, 2) + "V");
-    //===============================================================================//
-
-    // Append voltages and timestamp to payload
-    payload += "+" + String(battVoltage, 2);
-    payload += "+" + String(solarVoltage, 2);
-    payload += "+" + timestamp;
-
-    Serial.println("MQTT Payload:");
-    Serial.println(payload);
-
-    snprintf(dataMsg.payload, sizeof(dataMsg.payload), "%s", payload.c_str());
-
-    if (xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100)) == pdTRUE) {
-        SerialMon.println("MainTask: Data queued");
-    } else {
-        SerialMon.println("❌ MQTT queue full");
-    }
-}
-*/
 // ==================== Helper Functions ====================
 void suspendAllTasks() {
     if (xSemaphoreTake(taskSuspendMutex, portMAX_DELAY)) {

@@ -81,28 +81,14 @@ bool modemWasInitialized = false;
 
 
 // ==================== Global Variables ====================
-const char* MQTT_EM_HB = "DMA-RADAR/HB";
-const char* MQTT_EM_PUB = "DMA-RADAR/PUB";
-const char* MQTT_AC_SUB = "DMA-RADAR/SUB/";
-const char* MQTT_AC_ACK = "DMA-RADAR/ACK";
+const char* MQTT_RADAR_HB = "DMA-RADAR/HB";
+const char* MQTT_RADAR_PUB = "DMA-RADAR/PUB";
+const char* MQTT_RADAR_SUB = "DMA-RADAR/SUB/";
+const char* MQTT_RADAR_ACK = "DMA-RADAR/ACK";
 
 struct MQTTMessage {
     char topic[50];
     char payload[128];
-};
-
-struct RadarData {
-    char data[100];
-};
-
-struct RadarMeasure {
-    int sensor_id;
-    float stage;
-    float distance;
-    float deviation;
-    float outlier;
-    float goodSample;
-    float voltage;
 };
 
 typedef struct {
