@@ -3,6 +3,7 @@
 #include "led.h"
 #include "radar.h"
 #include "time.h"
+#include "sd_card.h"
 
 Preferences preferences;
 
@@ -78,6 +79,11 @@ void setup() {
 
     GSM_setup();
     radar_setup();
+    if (!initSD(5)) {
+        Serial.println("⚠️ SD not available → logging disabled");
+    } else {
+        Serial.println("💾 SD ready for logging");
+    }
 
     pinMode(BATT_VOLTAGE_PIN, INPUT);
     pinMode(SOLAR_VOLTAGE_PIN, INPUT);
@@ -346,19 +352,6 @@ void mainTask(void* parameter) {
 }
 //================================================================
 
-void sendRadarAck(String type, String value) {
-    MQTTMessage msg;
-    snprintf(msg.topic, sizeof(msg.topic), "%s", MQTT_RADAR_ACK);
-
-    String payload = String(DEVICE_ID) + "," + type + ":" + value;
-
-    snprintf(msg.payload, sizeof(msg.payload), "%s", payload.c_str());
-
-    if (xQueueSend(mqttPublishQueue, &msg, pdMS_TO_TICKS(100)) == pdTRUE) {
-        SerialMon.println("MQTT ACK Sent: " + payload);
-    }
-}
-
 // ==================== MQTT Callback ====================
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
     sendLedCommand(LED_MQTT_RECEIVE);
@@ -416,6 +409,22 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
         publishHeartbeat();
         return;
+    }
+
+    //================SD CARD COMMANDS================
+    //=============================================//
+    if (message == "sd:file_list") {
+
+        sendSDFileList();
+    }
+    
+    if (message.startsWith("sd:getfile:")) {
+
+        String filename = message.substring(String("sd:getfile:").length());
+
+        Serial.println("📂 Request file: " + filename);
+
+        sendSDFileData(filename);
     }
 
     //===============RADAR COMMANDS=================
@@ -624,7 +633,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 //==================================================================
 
-// HB = 1191032506160004,FWV:V1.201,HWV:3.0,ARMED:1,DATA_TYPE:gsm,AC_LINE:0,SD_CARD:1,HEALTH:123456,UP_TIME:789Min,RSSI:-20
+// HB = 1191032506160004,FWV:V1.201,HWV:3.0,ARMED:1,DATA_TYPE:gsm,AC_LINE:0,SD_LOGING:1,HEALTH:123456,UP_TIME:789Min,RSSI:-20
 void publishHeartbeat() {
     MQTTMessage hbMsg;
     snprintf(hbMsg.topic, sizeof(hbMsg.topic), "%s", MQTT_RADAR_HB);
@@ -635,7 +644,6 @@ void publishHeartbeat() {
     bool acLine = digitalRead(ACLINE_PIN) == HIGH ? true : false;
     bool wifiActive = false;
     bool gsmActive = true;
-    bool use_sd_card = false;
 
     String payload = String(DEVICE_ID) +  + 
                         ",FWV:" + FW_VERSION +
@@ -643,7 +651,7 @@ void publishHeartbeat() {
                         ",ARMED:" + (deviceArmed ? "1" : "0") +
                         ",DATA_TYPE:" + (gsmActive ? "gsm" : "ERROR") + 
                         ",AC_LINE:" + (acLine ? "1" : "0") + 
-                        ",SD_CARD:" + (use_sd_card ? "1" : "0") +
+                        ",SD_LOGING:" + (sdReady ? "1" : "0") +
                         ",HEALTH:" + String(health) +
                         ",UP_TIME:" + String(uptime_m) + "Min" +
                         ",RSSI:" + String(rssi);
@@ -656,6 +664,51 @@ void publishHeartbeat() {
     }
 }
 
+void publishData(const String &rawData, const String &timestamp) {
+
+    MQTTMessage dataMsg;
+
+    String safeData = rawData;
+
+    if (safeData.length() == 0) {
+        safeData = "ERROR_RADAR_READING";
+    }
+
+    snprintf(dataMsg.topic, sizeof(dataMsg.topic), "%s", MQTT_RADAR_PUB);
+
+    String payload = String(DEVICE_ID) + "," + safeData;
+
+    int battSum = 0;
+    int solarSum = 0;
+
+    for (int i = 0; i < 10; i++) {
+        battSum += analogRead(BATT_VOLTAGE_PIN);
+        solarSum += analogRead(SOLAR_VOLTAGE_PIN);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    float battVoltage = (battSum / 10.0 / 4095.0) * 3.3 * 5.65;
+    float solarVoltage = (solarSum / 10.0 / 4095.0) * 3.3 * 5.60;
+
+    payload += "+" + String(battVoltage, 2);
+    payload += "+" + String(solarVoltage, 2);
+    payload += "+" + timestamp;
+
+    snprintf(dataMsg.payload, sizeof(dataMsg.payload), "%s", payload.c_str());
+
+    xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100));
+
+    // =========================
+    // 🔥 SD LOGGING PART
+    // =========================
+
+    int aos = deviceOnline ? 1 : 0;   // your flag
+
+    logToSD(payload, timestamp, aos);
+}
+
+
+/*
 void publishData(const String &rawData, const String &timestamp) {
 
     MQTTMessage dataMsg;
@@ -691,6 +744,7 @@ void publishData(const String &rawData, const String &timestamp) {
 
     xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100));
 }
+    */
 
 // ==================== Helper Functions ====================
 void suspendAllTasks() {
