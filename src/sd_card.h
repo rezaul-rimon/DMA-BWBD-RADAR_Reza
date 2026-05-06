@@ -61,33 +61,42 @@ String getLogFileName() {
 
 void logToSD(const String &payload, const String &timestamp, int aos) {
 
-    if (!sdReady) 
-    {
+    if (!sdReady) {
         Serial.println("⚠️ SD not ready, skipping log");
         return;
     }
 
     String filename = getLogFileName();
+    String fullPath = "/" + filename;
 
-    File file = SD.open(filename, FILE_APPEND);
+    if (!SD.exists(fullPath)) {
+        Serial.println("📄 New file → adding header");
+
+        File file = SD.open(fullPath, FILE_WRITE);
+        if (file) {
+            file.println("device_id,payload,aos");
+            file.close();
+        }
+    }
+
+    File file = SD.open(fullPath, FILE_APPEND);
 
     if (!file) {
         Serial.println("❌ SD open failed");
         return;
     }
 
-    // write CSV line
     file.print(payload);
     file.print(",");
     file.println(aos);
 
-    // 🔥 FORCE WRITE TO SD (VERY IMPORTANT)
     file.flush();
-
     file.close();
 
     Serial.println("💾 Logged safely");
 }
+
+
 
 void sendSDFileList() {
 

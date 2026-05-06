@@ -119,7 +119,7 @@ void mainTask(void* parameter) {
     static unsigned long lastSendMillis = 0;
 
     RadarResult radarResult;
-
+    
     while (1) {
 
         // =========================
@@ -180,18 +180,50 @@ void mainTask(void* parameter) {
         // =========================
         if (xQueueReceive(radarResultQueue, &radarResult, 0) == pdTRUE) {
 
+            radarRaw = radarResult.rawData;
+
             if (radarResult.success) {
-                radarRaw = radarResult.rawData;
+
                 radarState = RADAR_READY;
+
                 Serial.println("===================================");
                 Serial.println("📊 Radar Result: " + radarRaw);
                 Serial.println("Radar State: " + String(radarState));
                 Serial.println("✅ Radar success");
                 Serial.println("===================================");
                 Serial.println();
+
+                // 🔥🔥🔥 CRITICAL FIX: SEND LATE DATA IMMEDIATELY
+                if (timeValid) {
+                    // if ((now.minute % SEND_INTERVAL_MIN == 0) &&
+                    // (now.minute != lastSendMinute)){
+                        
+                    // } else {
+                    //     Serial.println("⏳ Not time yet → waiting for scheduled send");
+                    // }
+
+                    Serial.println("⚡ Late data → sending immediately");
+
+                    char timeData[20];
+
+                    snprintf(timeData, sizeof(timeData),
+                             "%02d%02d%02d%02d%02d%02d",
+                             now.year % 100,
+                             now.month,
+                             now.day,
+                             now.hour,
+                             now.minute,
+                             now.second);
+
+                    publishData(radarRaw, timeData);
+
+                    radarState = RADAR_IDLE;   // consume after send
+                }
+
             } else {
-                radarRaw = radarResult.rawData;
+
                 radarState = RADAR_IDLE;
+
                 Serial.println("❌ Radar failed");
                 Serial.println("===================================");
                 Serial.println();
@@ -203,7 +235,7 @@ void mainTask(void* parameter) {
         // =========================
         if (timeValid) {
 
-            // -------- PRE-TRIGGER (SCAN REQUEST) --------
+            // -------- PRE-TRIGGER --------
             if (((now.minute + PRE_TRIGGER_MIN) % SEND_INTERVAL_MIN == 0) &&
                 (now.minute != lastScanMinute)) {
 
@@ -245,7 +277,7 @@ void mainTask(void* parameter) {
 
                     Serial.println("⏳ Measuring → delay send");
 
-                    lastSendMinute = -1;   // 🔥 retry next loop
+                    lastSendMinute = -1;   // retry next loop
 
                 }
                 else if (radarState == RADAR_READY) {
@@ -254,7 +286,7 @@ void mainTask(void* parameter) {
 
                     publishData(radarRaw, timeData);
 
-                    radarState = RADAR_IDLE;   // consume
+                    radarState = RADAR_IDLE;
                 }
                 else {
 
@@ -293,14 +325,13 @@ void mainTask(void* parameter) {
         } else {
 
             // =========================
-            // 🔥 FALLBACK MODE (millis आधारित)
+            // FALLBACK MODE
             // =========================
 
             unsigned long elapsed = millis() - lastSendMillis;
 
             static bool scanRequested = false;
 
-            // -------- PRE-TRIGGER --------
             if (elapsed >= (SEND_INTERVAL_MS - PRE_TRIGGER_MIN * 60000) &&
                 elapsed < SEND_INTERVAL_MS) {
 
@@ -321,7 +352,6 @@ void mainTask(void* parameter) {
                 scanRequested = false;
             }
 
-            // -------- FINAL SEND --------
             if (elapsed >= SEND_INTERVAL_MS) {
 
                 lastSendMillis = millis();
@@ -332,7 +362,8 @@ void mainTask(void* parameter) {
 
                     Serial.println("⏳ Measuring → delay send");
 
-                    lastSendMillis -= 2000;  // retry shortly
+                    lastSendMillis -= 2000;
+
                 }
                 else if (radarState == RADAR_READY) {
 
@@ -350,6 +381,7 @@ void mainTask(void* parameter) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
+
 //================================================================
 
 // ==================== MQTT Callback ====================
@@ -429,6 +461,36 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
     //===============RADAR COMMANDS=================
     //=============================================//
+
+    if(message == "radar:measure") {
+        Serial.println("MQTT Command: Force radar measurement");
+        String payload = "";
+
+        RadarRequest req;
+        static RadarState radarState = RADAR_IDLE;
+        req.trigger = true;
+
+        if (radarState == RADAR_IDLE) {
+            payload = "FORCE_MEASURE Please Wait for up to 3 Minutes";
+            sendRadarAck("RADAR_COMMAND", payload);
+
+            Serial.println("📤 Requesting radar force scan");
+
+            RadarRequest req;
+            req.trigger = true;
+
+            xQueueSend(radarRequestQueue, &req, 0);
+
+            radarState = RADAR_MEASURING;
+            return;
+        }
+        else {
+            Serial.println("⏳ Already measuring → cannot force");
+            payload = "ALREADY_MEASURING → cannot force";
+            sendRadarAck("RADAR_COMMAND", payload);
+            return;
+        }
+    }
 
     // ---------- SCAN ----------
     if(message == "radar:scan") {
@@ -706,45 +768,6 @@ void publishData(const String &rawData, const String &timestamp) {
 
     logToSD(payload, timestamp, aos);
 }
-
-
-/*
-void publishData(const String &rawData, const String &timestamp) {
-
-    MQTTMessage dataMsg;
-
-    String safeData = rawData;
-
-    // 🔥 SAFETY NET (prevents empty payload)
-    if (safeData.length() == 0) {
-        safeData = "ERROR_RADAR_READING";
-    }
-
-    snprintf(dataMsg.topic, sizeof(dataMsg.topic), "%s", MQTT_RADAR_PUB);
-
-    String payload = String(DEVICE_ID) + "," + safeData;
-
-    int battSum = 0;
-    int solarSum = 0;
-
-    for (int i = 0; i < 10; i++) {
-        battSum += analogRead(BATT_VOLTAGE_PIN);
-        solarSum += analogRead(SOLAR_VOLTAGE_PIN);
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-
-    float battVoltage = (battSum / 10.0 / 4095.0) * 3.3 * 5.65;
-    float solarVoltage = (solarSum / 10.0 / 4095.0) * 3.3 * 5.60;
-
-    payload += "+" + String(battVoltage, 2);
-    payload += "+" + String(solarVoltage, 2);
-    payload += "+" + timestamp;
-
-    snprintf(dataMsg.payload, sizeof(dataMsg.payload), "%s", payload.c_str());
-
-    xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100));
-}
-    */
 
 // ==================== Helper Functions ====================
 void suspendAllTasks() {
