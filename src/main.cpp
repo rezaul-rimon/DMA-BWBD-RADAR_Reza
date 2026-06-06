@@ -114,7 +114,7 @@ void mainTask(void* parameter) {
     static DateTime now;
 
     static String radarRaw = "";
-    static RadarState radarState = RADAR_IDLE;
+    // static RadarState radarState = RADAR_IDLE;
 
     static unsigned long lastSendMillis = 0;
 
@@ -467,7 +467,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         String payload = "";
 
         RadarRequest req;
-        static RadarState radarState = RADAR_IDLE;
+        // static RadarState radarState = RADAR_IDLE;
         req.trigger = true;
 
         if (radarState == RADAR_IDLE) {
@@ -759,6 +759,8 @@ void publishData(const String &rawData, const String &timestamp) {
     snprintf(dataMsg.payload, sizeof(dataMsg.payload), "%s", payload.c_str());
 
     xQueueSend(mqttPublishQueue, &dataMsg, pdMS_TO_TICKS(100));
+
+    radarState = RADAR_IDLE;  // reset state after send
 
     // =========================
     // 🔥 SD LOGGING PART
